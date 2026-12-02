@@ -1,0 +1,97 @@
+name: Benchmark
+
+# Compares TypeScript 5.9 vs 7.0 and ESLint 9 vs oxlint on gobifrost/bifrost's
+# client, on GitHub's standard public-repository runner (the size upstream CI
+# uses). Runs on push to main and on demand.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      upstream_sha:
+        description: gobifrost/bifrost commit to benchmark
+        required: true
+        default: cf1b35d25b1655ffee36d90a54d052cd2681d914
+      reps:
+        description: Repetitions per machine
+        required: true
+        default: "3"
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_SHA: ${{ inputs.upstream_sha || 'cf1b35d25b1655ffee36d90a54d052cd2681d914' }}
+  REPS: ${{ inputs.reps || '3' }}
+
+jobs:
+  bench:
+    name: ${{ matrix.mode }} (machine ${{ matrix.machine }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [full, incremental]
+        machine: [1, 2, 3]
+    steps:
+      - name: Check out harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: harness-repo
+          persist-credentials: false
+
+      - name: Check out upstream client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: gobifrost/bifrost
+          ref: ${{ env.UPSTREAM_SHA }}
+          path: upstream
+          persist-credentials: false
+          sparse-checkout: client
+
+      - name: Set up Node (same version as upstream CI)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.13.1"
+
+      - name: Install client dependencies (upstream lockfile)
+        working-directory: upstream/client
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Install TypeScript 7, oxlint and @oxlint/migrate (harness lockfile)
+        working-directory: harness-repo/harness/tools
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Prepare the client (baseUrl, three TS 7 fixes, oxlint config)
+        run: python3 harness-repo/harness/prepare.py upstream/client harness-repo/harness/tools/node_modules/.bin/migrate
+
+      - name: Run benchmark
+        env:
+          TOOLS: ${{ github.workspace }}/harness-repo/harness/tools/node_modules/.bin
+          MACHINE: ${{ matrix.machine }}
+          MODE: ${{ matrix.mode }}
+        run: |
+          mkdir -p results
+          extra=()
+          if [ "$MODE" = incremental ]; then extra=(--incremental --only typescript); fi
+          python3 harness-repo/harness/bench.py \
+            --client upstream/client --ts7 "$TOOLS/tsc" --oxlint "$TOOLS/oxlint" \
+            --out "results/$MODE-machine-$MACHINE.jsonl" --reps "$REPS" "${extra[@]}"
+
+      - name: Run editor benchmark
+        if: (success() || failure()) && matrix.mode == 'full'
+        env:
+          TOOLS: ${{ github.workspace }}/harness-repo/harness/tools/node_modules/.bin
+          MACHINE: ${{ matrix.machine }}
+        run: |
+          python3 harness-repo/harness/editor_bench.py \
+            --client upstream/client --ts7 "$TOOLS/tsc" \
+            --out "results/editor-machine-$MACHINE.jsonl" --reps "$REPS"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-${{ matrix.mode }}-machine-${{ matrix.machine }}
+          path: results/

@@ -1,0 +1,9 @@
+{
+  "name": "bifrost-toolchain-bench-tools",
+  "private": true,
+  "dependencies": {
+    "@oxlint/migrate": "1.96.0",
+    "oxlint": "1.96.0",
+    "typescript": "7.0.2"
+  }
+}
