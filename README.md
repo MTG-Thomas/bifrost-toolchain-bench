@@ -40,3 +40,25 @@ fairness check, because upstream's tsconfig is not incremental.
 Results are JSON lines in each run's artifacts: one environment record, then one
 record per measurement with wall time, CPU time, peak RSS, exit code and load
 average.
+
+## Results
+
+From [run 46805884689](https://github.com/MTG-Thomas/bifrost-toolchain-bench/actions/runs/46805884689),
+at upstream commit `cf1b35d2`. Medians of 9 runs on 4-vCPU runners, with
+min–max in brackets:
+
+| Step | Today | Candidate | Faster |
+| --- | --- | --- | --- |
+| `npm run tsc` (full `tsc -b`) | 39.2 s (28.0–47.9) | 8.1 s (6.6–9.6) | 4.8× |
+| `npm run lint` (full) | 54.3 s (42.2–66.5) | 3.4 s (2.7–4.0) | 15.8× |
+| Lint one file | 1.5 s | 0.44 s | 3.5× |
+| ESLint at its fastest (`--concurrency auto`) vs oxlint | 38.6 s | 3.4 s | 11.2× |
+| `incremental` on, one page edited | 7.8 s | 2.4 s | 3.3× |
+| `incremental` on, API types (`v1.d.ts`) regenerated | 49.0 s | 11.6 s | 4.2× |
+| Editor: open a page → first diagnostics | 6.8 s | 1.4 s | 4.9× |
+| ESLint `--cache` warm vs oxlint full run | 0.84 s | 3.4 s | ESLint 4.1× faster |
+
+- **Finding counts:** every lint run is checked, and ESLint (3,983) and oxlint
+  (3,993) matched their expected counts in all runs.
+- **Build-mode watch:** TypeScript 7.0.2's `tsc -b --watch` did not detect
+  source edits in any of the 9 runs; `tsc -p tsconfig.app.json --watch` did.
