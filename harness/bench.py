@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
 LEAF = "src/pages/ROIReports.tsx"
 HUB = "src/lib/v1.d.ts"
@@ -47,15 +48,16 @@ class Bench:
         self.oxlint = [os.path.abspath(args.oxlint)]
         self.out = open(args.out, "a", buffering=1)
         self.tmp = tempfile.mkdtemp(prefix="fe-bench-")
-        self.originals = {p: open(self._p(p), "rb").read() for p in (LEAF, HUB)}
-        self.expect = {"eslint": args.expect_eslint, "oxlint": args.expect_oxlint,
-                       "oxlint-native": args.expect_oxlint_native}
+        self.originals = {p: Path(self._p(p)).read_bytes() for p in (LEAF, HUB)}
+        self.full_findings = {"eslint9": args.expect_eslint, "oxlint": args.expect_oxlint}
+        self.one_file_findings = {"eslint9": args.expect_eslint_one_file, "oxlint": args.expect_oxlint_one_file}
+        self.native_findings = args.expect_oxlint_native
         self.failures = 0
         # --incremental: the fairness variant. Upstream's tsconfigs are not
         # incremental, so `tsc -b` re-checks everything on every run; this
         # turns `incremental` on for both compilers to compare best cases.
         self.prefix = "inc-" if args.incremental else ""
-        self.tsconfigs = {p: open(self._p(p), "rb").read() for p in ("tsconfig.app.json", "tsconfig.node.json")}
+        self.tsconfigs = {p: Path(self._p(p)).read_bytes() for p in ("tsconfig.app.json", "tsconfig.node.json")}
         if args.incremental:
             for rel, data in self.tsconfigs.items():
                 patched = data.replace(b'"noEmit": true,', b'"noEmit": true,\n\t\t"incremental": true,', 1)
@@ -95,9 +97,9 @@ class Bench:
 
     # ---- measurement ----------------------------------------------------
     def run(self, scenario: str, tool: str, rep: int, cmd: list[str],
-            expect_exit: set[int] | None = None, findings: str | None = None,
-            stdout_file: str | None = None) -> dict:
-        """Run one command; lint output goes to ``stdout_file`` for counting."""
+            expect_exit: set[int], expected_findings: int | None = None) -> dict:
+        """Time the child process, then validate its output outside the measurement."""
+        stdout_file = os.path.join(self.tmp, "lint.json") if expected_findings is not None else None
         err_path = os.path.join(self.tmp, "stderr.txt")
         out_handle = open(stdout_file, "wb") if stdout_file else subprocess.DEVNULL
         with open(err_path, "wb") as err:
@@ -113,26 +115,37 @@ class Bench:
                "user_s": round(usage.ru_utime, 3), "sys_s": round(usage.ru_stime, 3),
                "maxrss_mb": round(usage.ru_maxrss / 1024, 1), "exit": proc.returncode,
                "load1_before": l0, "load1_after": load1(), "cmd": " ".join(cmd[1:] if cmd[0] == "node" else cmd)}
-        ok = expect_exit is None or proc.returncode in expect_exit
-        if findings:
-            rec["findings"] = self.count(findings, stdout_file)
-            ok = ok and rec["findings"] == self.expect[findings]
+        ok = proc.returncode in expect_exit
+        if stdout_file:
+            rec["findings"] = self.count(tool, stdout_file)
+            ok = ok and rec["findings"] == expected_findings
         if not ok:
-            rec["stderr_tail"] = open(err_path, "rb").read()[-2000:].decode(errors="replace")
+            rec["stderr_tail"] = Path(err_path).read_bytes()[-2000:].decode(errors="replace")
             self.failures += 1
         rec["valid"] = ok
         self.out.write(json.dumps(rec) + "\n")
         print(f"{scenario:28s} {tool:14s} rep{rep} {wall:8.2f}s cpu={usage.ru_utime + usage.ru_stime:7.1f}s "
               f"rss={rec['maxrss_mb']:7.0f}MB exit={proc.returncode} {'ok' if ok else 'INVALID'}"
-              + (f" findings={rec.get('findings')}" if findings else ""), flush=True)
+              + (f" findings={rec.get('findings')}" if stdout_file else ""), flush=True)
         return rec
 
     @staticmethod
-    def count(kind: str, path: str) -> int:
-        data = json.load(open(path))
-        if kind == "eslint":
-            return sum(len(f["messages"]) for f in data)
-        return len(data["diagnostics"])
+    def count(tool: str, path: str | Path) -> int | None:
+        """An unreadable report must fail the measurement even when zero findings are expected."""
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+            if tool == "eslint9":
+                if not isinstance(data, list):
+                    return None
+                groups = [result["messages"] for result in data]
+            else:
+                groups = [data["diagnostics"]]
+        except (ValueError, KeyError, TypeError):
+            return None
+        if not all(isinstance(group, list) for group in groups):
+            return None
+        return sum(map(len, groups))
 
     # ---- scenarios --------------------------------------------------------
     def typescript(self, rep: int, order: list[str]) -> None:
@@ -205,33 +218,41 @@ class Bench:
                   + ("  not detected" if value is None else f"{value:8.2f}s"), flush=True)
 
     def lint(self, rep: int, order: list[str]) -> None:
-        nproc = os.cpu_count() or 1
-        out = os.path.join(self.tmp, "lint.json")
-        cache = os.path.join(self.tmp, "eslintcache")
         for name in order:
             self.restore()
-            if name == "eslint9":
-                base = self.eslint + [".", "-f", "json"]
-                self.run("lint-cold", name, rep, base, {0}, "eslint", out)
-                self.run("lint-cold-concurrency-auto", name, rep, base + ["--concurrency", "auto"], {0}, "eslint", out)
-                self.run(f"lint-cold-concurrency-{nproc}", name, rep, base + ["--concurrency", str(nproc)], {0}, "eslint", out)
-                if os.path.exists(cache):
-                    os.remove(cache)
-                cached = base + ["--cache", "--cache-location", cache]
-                self.run("lint-cache-create", name, rep, cached, {0}, "eslint", out)
-                self.run("lint-cache-warm", name, rep, cached, {0}, "eslint", out)
-                self.edit_leaf(f"l{rep}")
-                self.run("lint-cache-leaf", name, rep, cached, {0}, "eslint", out)
-                self.restore()
-                self.run("lint-one-file", name, rep, self.eslint + [LEAF, "-f", "json"], {0}, stdout_file=out)
-            else:
-                base = self.oxlint + ["-c", ".oxlintrc.json", "-f", "json"]
-                self.run("lint-cold", name, rep, base + ["."], {0, 1}, "oxlint", out)
-                self.run("lint-cold-threads1", name, rep, base + ["--threads", "1", "."], {0, 1}, "oxlint", out)
-                self.run("lint-cold-native-only", name, rep,
-                         self.oxlint + ["-c", ".oxlintrc.native.json", "-f", "json", "."], {0, 1},
-                         "oxlint-native", out)
-                self.run("lint-one-file", name, rep, base + [LEAF], {0, 1}, stdout_file=out)
+            self.lint_tool(name, rep)
+
+    def lint_tool(self, name: str, rep: int) -> None:
+        full = self.full_findings[name]
+        one_file = self.one_file_findings[name]
+        exits = {0} if name == "eslint9" else {0, 1}
+
+        def measure(scenario: str, cmd: list[str], expected: int) -> None:
+            self.run(scenario, name, rep, cmd, exits, expected)
+
+        if name == "eslint9":
+            nproc = os.cpu_count() or 1
+            cache = os.path.join(self.tmp, "eslintcache")
+            base = self.eslint + [".", "-f", "json"]
+            measure("lint-cold", base, full)
+            measure("lint-cold-concurrency-auto", base + ["--concurrency", "auto"], full)
+            measure(f"lint-cold-concurrency-{nproc}", base + ["--concurrency", str(nproc)], full)
+            if os.path.exists(cache):
+                os.remove(cache)
+            cached = base + ["--cache", "--cache-location", cache]
+            measure("lint-cache-create", cached, full)
+            measure("lint-cache-warm", cached, full)
+            self.edit_leaf(f"l{rep}")
+            measure("lint-cache-leaf", cached, full)
+            self.restore()
+            measure("lint-one-file", self.eslint + [LEAF, "-f", "json"], one_file)
+        else:
+            base = self.oxlint + ["-c", ".oxlintrc.json", "-f", "json"]
+            measure("lint-cold", base + ["."], full)
+            measure("lint-cold-threads1", base + ["--threads", "1", "."], full)
+            measure("lint-cold-native-only",
+                    self.oxlint + ["-c", ".oxlintrc.native.json", "-f", "json", "."], self.native_findings)
+            measure("lint-one-file", base + [LEAF], one_file)
 
 
 def environment(args: argparse.Namespace) -> dict:
@@ -263,6 +284,8 @@ def main() -> int:
     parser.add_argument("--expect-eslint", type=int, default=3983)
     parser.add_argument("--expect-oxlint", type=int, default=3993)
     parser.add_argument("--expect-oxlint-native", type=int, default=11)
+    parser.add_argument("--expect-eslint-one-file", type=int, default=41)
+    parser.add_argument("--expect-oxlint-one-file", type=int, default=43)
     parser.add_argument("--only", choices=["typescript", "lint", "watch"], action="append")
     parser.add_argument("--incremental", action="store_true",
                         help="enable `incremental` in both tsconfigs (fairness variant)")
