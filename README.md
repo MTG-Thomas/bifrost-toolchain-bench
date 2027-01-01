@@ -29,8 +29,12 @@ mode, three repetitions each, and Node 26.13.1, the version upstream CI uses.
    incremental type-checks, watch mode, full lint, one file, ESLint
    `--cache`/`--concurrency`, and thread counts.
    - It interleaves the tools and alternates their order every repetition.
-   - It checks every lint run's finding count: ESLint 3,983, oxlint 3,993
-     (oxlint adds 10 `react/purity` findings).
+   - It checks each finding count after timing the command. On the pinned
+     client, full runs expect 3,983 from ESLint and 3,993 from oxlint
+     (10 additional `react/purity` findings). Native-only oxlint expects 11.
+     On `src/pages/ROIReports.tsx`, ESLint expects 41 and oxlint expects 43.
+     For another revision, check the file against each full report and set
+     `--expect-eslint-one-file` and `--expect-oxlint-one-file` as needed.
 4. **Benchmark the editor:** `harness/editor_bench.py` measures time to first
    diagnostics through `tsserver` (TS 5.9) and `tsc --lsp` (TS 7).
 
@@ -58,7 +62,8 @@ min–max in brackets:
 | Editor: open a page → first diagnostics | 6.8 s | 1.4 s | 4.9× |
 | ESLint `--cache` warm vs oxlint full run | 0.84 s | 3.4 s | ESLint 4.1× faster |
 
-- **Finding counts:** every lint run is checked, and ESLint (3,983) and oxlint
-  (3,993) matched their expected counts in all runs.
+- **Finding counts:** full runs matched the expected counts of 3,983 for
+  ESLint and 3,993 for oxlint. The harness used for these historical timings
+  checked only the exit code for single-file runs.
 - **Build-mode watch:** TypeScript 7.0.2's `tsc -b --watch` did not detect
   source edits in any of the 9 runs; `tsc -p tsconfig.app.json --watch` did.
