@@ -41,9 +41,36 @@ mode, three repetitions each, and Node 26.13.1, the version upstream CI uses.
 The `incremental` mode turns on `incremental` for both compilers. It is a
 fairness check, because upstream's tsconfig is not incremental.
 
-Results are JSON lines in each run's artifacts: one environment record, then one
-record per measurement with wall time, CPU time, peak RSS, exit code and load
-average.
+Each full or incremental CLI artifact starts with an environment record in
+JSON Lines, followed by one record per measurement. The separate editor files
+contain only measurements.
+
+## Reproduce a lint comparison
+
+Use all three `results-full-machine-*` artifacts from one successful attempt
+on the pinned client. For example, [run 53109079356, attempt 1](https://github.com/MTG-Thomas/bifrost-toolchain-bench/actions/runs/53109079356/attempts/1)
+used harness `7d36e75` and upstream `cf1b35d25b1655ffee36d90a54d052cd2681d914`.
+From the repository root, download into a fresh directory or start at the
+Python command with the artifacts already extracted.
+
+```sh
+run=53109079356
+gh run download "$run" --pattern 'results-full-machine-*' --dir "results/$run"
+python3 harness/summarize_lint.py "results/$run" --run-id "$run" > "results/$run/lint.json"
+```
+
+The offline check expects 11 lint measurements per repetition on each of
+three distinct 4-vCPU runners. Pass `--reps N` if the run requested a value
+other than 3. Missing, duplicate or invalid lint samples stop the summary.
+The older run below lacks single-file counts and fails this check. TypeScript,
+watch and editor results are outside its scope.
+
+Compare `median_s` for the same scenario across tools. For `lint-cold` in the
+example, nine samples per tool give 51.1253 s for ESLint and 3.0779 s for
+oxlint. Keep the raw files with the summary, which includes their SHA-256
+digests. Record the run attempt and both commits separately because the
+JSONL files omit them. Run the offline tests with
+`python3 -B -m unittest discover -s harness -b`.
 
 ## Results
 
